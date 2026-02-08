@@ -12,29 +12,17 @@ import 'shared/services/supabase_service.dart';
 /// 3. GoRouter for navigation
 /// 4. Material Design 3 theme
 void main() async {
-  // Ensure Flutter bindings are initialized before async operations
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize Supabase client
-  // This connects to the backend and sets up authentication
-  try {
-    await SupabaseService().initialize();
-  } catch (e) {
-    // If Supabase initialization fails (e.g., invalid credentials),
-    // the app will still run but backend features won't work
-    debugPrint('Supabase initialization error: $e');
-    debugPrint(
-      'App will run in offline mode. Configure Supabase credentials in api_constants.dart',
-    );
-  }
+  await SupabaseService.initialize();
 
-  // Run app wrapped in ProviderScope for Riverpod state management
   runApp(
     const ProviderScope(
       child: MovieSliderApp(),
     ),
   );
 }
+
 
 /// Root application widget
 /// 

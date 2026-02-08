@@ -1,53 +1,44 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants/api_constants.dart';
 
-/// Singleton service for Supabase client management
-/// 
-/// This service provides centralized access to the Supabase client
-/// throughout the application. Using a singleton ensures we have
-/// only one instance of the client, which is important for:
-/// - Auth state consistency
-/// - Connection pooling
-/// - Memory efficiency
+/// Centralized Supabase service
+///
+/// Provides a single, globally accessible SupabaseClient instance.
+/// This design ensures:
+/// - Consistent authentication state
+/// - Single connection pool
+/// - Clean separation of infrastructure layer
 class SupabaseService {
-  SupabaseService._internal();
-  static final SupabaseService _instance = SupabaseService._internal();
-  factory SupabaseService() => _instance;
+  SupabaseService._();
 
-  SupabaseClient? _client;
+  static late final SupabaseClient _client;
 
-  /// Initialize Supabase client with credentials from ApiConstants
-  /// 
-  /// This should be called once at app startup in main.dart
-  Future<void> initialize() async {
+  /// Initialize Supabase with credentials from ApiConstants
+  ///
+  /// This must be called once at app startup (in main.dart)
+  static Future<void> initialize() async {
     await Supabase.initialize(
       url: ApiConstants.supabaseUrl,
       anonKey: ApiConstants.supabaseAnonKey,
     );
+
     _client = Supabase.instance.client;
   }
 
-  /// Get the Supabase client instance
-  /// 
-  /// Throws an exception if client hasn't been initialized
-  SupabaseClient get client {
-    if (_client == null) {
-      throw Exception(
-        'SupabaseService not initialized. Call initialize() first.',
-      );
-    }
-    return _client!;
-  }
+  /// Access the initialized Supabase client
+  ///
+  /// Throws if accessed before initialization
+  static SupabaseClient get client => _client;
 
-  /// Get the current authenticated user
-  User? get currentUser => client.auth.currentUser;
+  /// Current authenticated user (null if not logged in)
+  static User? get currentUser => _client.auth.currentUser;
 
-  /// Get auth state changes stream
-  /// 
-  /// This stream emits events whenever the authentication state changes
-  /// (login, logout, token refresh, etc.)
-  Stream<AuthState> get authStateChanges => client.auth.onAuthStateChange;
+  /// Authentication state changes stream
+  ///
+  /// Emits events on login, logout, token refresh, etc.
+  static Stream<AuthState> get authStateChanges =>
+      _client.auth.onAuthStateChange;
 
-  /// Check if user is currently authenticated
-  bool get isAuthenticated => currentUser != null;
+  /// Whether a user is currently authenticated
+  static bool get isAuthenticated => currentUser != null;
 }

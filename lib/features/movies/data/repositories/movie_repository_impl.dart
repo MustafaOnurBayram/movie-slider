@@ -4,28 +4,31 @@ import '../../domain/entities/interaction.dart';
 import '../../domain/repositories/movie_repository.dart';
 import '../models/movie_model.dart';
 import '../models/interaction_model.dart';
+import '../data_sources/tmdb_remote_data_source.dart';
 import '../../../../core/errors/failures.dart';
 import '../../../../shared/services/supabase_service.dart';
 import '../../../auth/domain/repositories/auth_repository.dart';
 
-/// Implementation of MovieRepository using Supabase
+/// Implementation of MovieRepository using hybrid data source
 /// 
-/// Handles all movie-related data operations including:
-/// - Fetching movies from database
-/// - Recording user interactions (like/dislike)
-/// - Retrieving liked movies
-/// - Calculating user statistics
+/// HYBRID APPROACH:
+/// - Movie content: Fetched from TMDB API (popular movies)
+/// - User interactions: Stored in Supabase (likes/dislikes)
+/// - Statistics & liked movies: Queried from Supabase
+/// 
+/// This design allows the app to display rich movie content from TMDB
+/// while maintaining user interaction history in Supabase for future AI analysis.
 class MovieRepositoryImpl implements MovieRepository {
-  final SupabaseService _supabaseService;
-
-  MovieRepositoryImpl({SupabaseService? supabaseService})
-      : _supabaseService = supabaseService ?? SupabaseService();
-
+  final TmdbRemoteDataSource _tmdbDataSource;
+  
+  MovieRepositoryImpl({TmdbRemoteDataSource? tmdbDataSource})
+      : _tmdbDataSource = tmdbDataSource ?? TmdbRemoteDataSource();
   /// Get Supabase client instance
-  SupabaseClient get _client => _supabaseService.client;
+  SupabaseClient get _client => SupabaseService.client;
 
   /// Get current user ID (required for most operations)
   String? get _currentUserId => _client.auth.currentUser?.id;
+
 
   @override
   Future<Either<Failure, List<Movie>>> getMovies({
@@ -41,9 +44,19 @@ class MovieRepositoryImpl implements MovieRepository {
         );
       }
 
-      PostgrestFilterBuilder query = _client.from('movies').select();
+      // Calculate TMDB page based on offset
+      // TMDB uses 1-based pagination, 20 results per page
+      final page = (offset ~/ 20) + 1;
+      
+      // Fetch movies from TMDB
+      final tmdbMovies = await _tmdbDataSource.getPopularMovies(
+        page: page,
+        limit: limit + 20, // Fetch extra to account for filtering
+      );
 
-      // If excluding interacted movies, we need to filter them out
+      // If excluding interacted movies, filter them out
+      List<Movie> movies = tmdbMovies.map((m) => m.toEntity()).toList();
+      
       if (excludeInteractedMovies) {
         // Get list of movie IDs the user has already interacted with
         final interactedResponse = await _client
@@ -53,53 +66,57 @@ class MovieRepositoryImpl implements MovieRepository {
 
         final interactedMovieIds = (interactedResponse as List)
             .map((e) => e['movie_id'] as String)
-            .toList();
+            .toSet();
 
-        // Exclude those movies
-        if (interactedMovieIds.isNotEmpty) {
-          query = query.not('id', 'in', '(${interactedMovieIds.join(',')})');
-        }
+        // Filter out interacted movies
+        movies = movies
+            .where((movie) => !interactedMovieIds.contains(movie.id))
+            .toList();
       }
 
-      // Apply pagination
-      final response = await query
-          .order('created_at', ascending: false)
-          .range(offset, offset + limit - 1);
+      // Apply client-side pagination (since we can't control TMDB's page size exactly)
+      final startIndex = offset % 20;
+      final endIndex = (startIndex + limit).clamp(0, movies.length);
+      
+      if (startIndex >= movies.length) {
+        return const Either.right([]);
+      }
 
-      // Convert to domain entities
-      final movies = (response as List)
-          .map((json) => MovieModel.fromJson(json).toEntity())
-          .toList();
+      final paginatedMovies = movies.sublist(startIndex, endIndex);
 
-      return Either.right(movies);
+      return Either.right(paginatedMovies);
+    } on Failure catch (f) {
+      return Either.left(f);
     } on PostgrestException catch (e) {
       return Either.left(DatabaseFailure(e.message));
     } catch (e) {
       return Either.left(
-        DatabaseFailure('Failed to fetch movies: ${e.toString()}'),
+        NetworkFailure('Failed to fetch movies: ${e.toString()}'),
       );
     }
   }
 
+
   @override
   Future<Either<Failure, Movie>> getMovieById(String movieId) async {
     try {
-      final response = await _client
-          .from('movies')
-          .select()
-          .eq('id', movieId)
-          .single();
-
-      final movie = MovieModel.fromJson(response).toEntity();
-      return Either.right(movie);
-    } on PostgrestException catch (e) {
-      if (e.code == 'PGRST116') {
-        return const Either.left(NotFoundFailure('Movie not found'));
+      // Movie ID from TMDB is stored as string
+      // Parse it to int for TMDB API call
+      final tmdbId = int.tryParse(movieId);
+      
+      if (tmdbId == null) {
+        return const Either.left(
+          NotFoundFailure('Invalid movie ID format'),
+        );
       }
-      return Either.left(DatabaseFailure(e.message));
+
+      final movieModel = await _tmdbDataSource.getMovieDetails(tmdbId);
+      return Either.right(movieModel.toEntity());
+    } on Failure catch (f) {
+      return Either.left(f);
     } catch (e) {
       return Either.left(
-        DatabaseFailure('Failed to fetch movie: ${e.toString()}'),
+        NetworkFailure('Failed to fetch movie: ${e.toString()}'),
       );
     }
   }
@@ -144,6 +161,7 @@ class MovieRepositoryImpl implements MovieRepository {
     }
   }
 
+
   @override
   Future<Either<Failure, List<Movie>>> getLikedMovies() async {
     try {
@@ -154,32 +172,51 @@ class MovieRepositoryImpl implements MovieRepository {
         );
       }
 
-      // Query interactions table joined with movies table
-      // Get all liked movies for the current user
+      // Get liked movie IDs from Supabase interactions table
       final response = await _client
           .from('interactions')
-          .select('movie_id, movies(*)')
+          .select('movie_id')
           .eq('user_id', _currentUserId!)
           .eq('interaction_type', 'like')
           .order('timestamp', ascending: false);
 
-      // Extract movies from the joined response
-      final movies = (response as List)
-          .map((item) {
-            final movieData = item['movies'];
-            return MovieModel.fromJson(movieData).toEntity();
-          })
+      final movieIds = (response as List)
+          .map((item) => item['movie_id'] as String)
           .toList();
 
-      return Either.right(movies);
+      if (movieIds.isEmpty) {
+        return const Either.right([]);
+      }
+
+      // Fetch movie details from TMDB for each liked movie
+      final List<Movie> likedMovies = [];
+      
+      for (final movieId in movieIds) {
+        final tmdbId = int.tryParse(movieId);
+        if (tmdbId != null) {
+          try {
+            final movieModel = await _tmdbDataSource.getMovieDetails(tmdbId);
+            likedMovies.add(movieModel.toEntity());
+          } catch (e) {
+            // Skip movies that can't be fetched (e.g., deleted from TMDB)
+            // Log error in production
+            continue;
+          }
+        }
+      }
+
+      return Either.right(likedMovies);
+    } on Failure catch (f) {
+      return Either.left(f);
     } on PostgrestException catch (e) {
       return Either.left(DatabaseFailure(e.message));
     } catch (e) {
       return Either.left(
-        DatabaseFailure('Failed to fetch liked movies: ${e.toString()}'),
+        NetworkFailure('Failed to fetch liked movies: ${e.toString()}'),
       );
     }
   }
+
 
   @override
   Future<Either<Failure, Map<String, dynamic>>> getUserStatistics() async {
@@ -194,7 +231,7 @@ class MovieRepositoryImpl implements MovieRepository {
       // Get all user interactions
       final response = await _client
           .from('interactions')
-          .select('interaction_type, movie_id, movies(genres)')
+          .select('interaction_type, movie_id')
           .eq('user_id', _currentUserId!);
 
       final interactions = response as List;
@@ -204,25 +241,36 @@ class MovieRepositoryImpl implements MovieRepository {
       int totalDislikes = 0;
       final Map<String, int> genreAffinity = {};
 
+      // First pass: count likes and dislikes
+      final List<String> likedMovieIds = [];
+      
       for (var interaction in interactions) {
         final type = interaction['interaction_type'] as String;
         
         if (type == 'like') {
           totalLikes++;
-          
-          // Count genres for liked movies
-          final movieData = interaction['movies'];
-          if (movieData != null) {
-            final genres = (movieData['genres'] as List?)
-                ?.map((e) => e as String)
-                .toList() ?? [];
-            
-            for (var genre in genres) {
-              genreAffinity[genre] = (genreAffinity[genre] ?? 0) + 1;
-            }
-          }
+          likedMovieIds.add(interaction['movie_id'] as String);
         } else if (type == 'dislike') {
           totalDislikes++;
+        }
+      }
+
+      // Second pass: fetch movie details from TMDB for liked movies
+      // and calculate genre affinity
+      for (final movieId in likedMovieIds) {
+        final tmdbId = int.tryParse(movieId);
+        if (tmdbId != null) {
+          try {
+            final movieModel = await _tmdbDataSource.getMovieDetails(tmdbId);
+            
+            // Count genres
+            for (var genre in movieModel.genres) {
+              genreAffinity[genre] = (genreAffinity[genre] ?? 0) + 1;
+            }
+          } catch (e) {
+            // Skip movies that can't be fetched
+            continue;
+          }
         }
       }
 
@@ -231,11 +279,13 @@ class MovieRepositoryImpl implements MovieRepository {
         'totalDislikes': totalDislikes,
         'genreAffinity': genreAffinity,
       });
+    } on Failure catch (f) {
+      return Either.left(f);
     } on PostgrestException catch (e) {
       return Either.left(DatabaseFailure(e.message));
     } catch (e) {
       return Either.left(
-        DatabaseFailure('Failed to fetch statistics: ${e.toString()}'),
+        NetworkFailure('Failed to fetch statistics: ${e.toString()}'),
       );
     }
   }
@@ -266,30 +316,27 @@ class MovieRepositoryImpl implements MovieRepository {
     }
   }
 
+
   @override
   Future<Either<Failure, List<Movie>>> getAIRecommendations({
     int limit = 10,
   }) async {
     // TODO: Implement AI recommendations when Python service is ready
-    // For now, return popular movies (highest rated)
+    // For now, return popular movies from TMDB
     
     try {
-      final response = await _client
-          .from('movies')
-          .select()
-          .order('rating', ascending: false)
-          .limit(limit);
+      final movieModels = await _tmdbDataSource.getPopularMovies(
+        page: 1,
+        limit: limit,
+      );
 
-      final movies = (response as List)
-          .map((json) => MovieModel.fromJson(json).toEntity())
-          .toList();
-
+      final movies = movieModels.map((m) => m.toEntity()).toList();
       return Either.right(movies);
-    } on PostgrestException catch (e) {
-      return Either.left(DatabaseFailure(e.message));
+    } on Failure catch (f) {
+      return Either.left(f);
     } catch (e) {
       return Either.left(
-        DatabaseFailure('Failed to fetch recommendations: ${e.toString()}'),
+        NetworkFailure('Failed to fetch recommendations: ${e.toString()}'),
       );
     }
   }

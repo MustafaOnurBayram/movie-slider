@@ -1,4 +1,6 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    hide User;
+
 import '../../domain/entities/user.dart';
 import '../../domain/repositories/auth_repository.dart';
 import '../models/user_model.dart';
@@ -10,13 +12,8 @@ import '../../../../shared/services/supabase_service.dart';
 /// This class is in the data layer and implements the repository interface
 /// defined in the domain layer. It handles all communication with Supabase Auth.
 class AuthRepositoryImpl implements AuthRepository {
-  final SupabaseService _supabaseService;
-
-  AuthRepositoryImpl({SupabaseService? supabaseService})
-      : _supabaseService = supabaseService ?? SupabaseService();
-
   /// Get Supabase client instance
-  SupabaseClient get _client => _supabaseService.client;
+  SupabaseClient get _client => SupabaseService.client;
 
   @override
   User? get currentUser {
