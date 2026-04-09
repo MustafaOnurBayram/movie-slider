@@ -6,15 +6,14 @@ import '../../features/auth/presentation/screens/register_screen.dart';
 import '../../features/auth/presentation/providers/auth_provider.dart';
 import '../../features/movies/presentation/screens/swipe_screen.dart';
 import '../../features/movies/presentation/screens/my_list_screen.dart';
-import '../../features/movies/presentation/screens/movie_detail_screen.dart';
+import '../../features/movies/presentation/screens/for_you_screen.dart';
 import '../../features/profile/presentation/screens/profile_screen.dart';
-import '../theme/app_theme.dart';
 
 /// Router configuration for the application
-/// 
+///
 /// Uses GoRouter for navigation with:
 /// - Authentication redirect
-/// - Bottom navigation for main screens
+/// - Bottom navigation for main screens (Swipe, For You, My List, Profile)
 /// - State preservation across tabs
 final routerProvider = Provider<GoRouter>((ref) {
   final authState = ref.watch(authStateProvider);
@@ -22,22 +21,18 @@ final routerProvider = Provider<GoRouter>((ref) {
   return GoRouter(
     initialLocation: '/swipe',
     redirect: (context, state) {
-      // Check if user is authenticated
       final isAuthenticated = authState.value != null;
       final isAuthRoute = state.matchedLocation == '/login' ||
           state.matchedLocation == '/register';
 
-      // If not authenticated and trying to access protected route, redirect to login
       if (!isAuthenticated && !isAuthRoute) {
         return '/login';
       }
 
-      // If authenticated and on auth route, redirect to swipe
       if (isAuthenticated && isAuthRoute) {
         return '/swipe';
       }
 
-      // No redirect needed
       return null;
     },
     routes: [
@@ -67,6 +62,16 @@ final routerProvider = Provider<GoRouter>((ref) {
             ],
           ),
 
+          // For You tab (recommendations)
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/for-you',
+                builder: (context, state) => const ForYouScreen(),
+              ),
+            ],
+          ),
+
           // My List tab
           StatefulShellBranch(
             routes: [
@@ -88,29 +93,11 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
         ],
       ),
-
-      // Movie detail (separate from bottom nav)
-      GoRoute(
-        path: '/movie/:id',
-        builder: (context, state) {
-          // Note: In a real app, we'd fetch the movie by ID
-          // For now, movie detail is accessed via direct navigation
-          // with the movie object passed as extra
-          return const Scaffold(
-            body: Center(
-              child: Text('Movie detail - navigate via MaterialPageRoute'),
-            ),
-          );
-        },
-      ),
     ],
   );
 });
 
 /// Main scaffold with bottom navigation
-/// 
-/// Wraps the current screen with a bottom navigation bar.
-/// Uses StatefulNavigationShell to preserve state across tabs.
 class MainScaffold extends StatelessWidget {
   final StatefulNavigationShell navigationShell;
 
@@ -125,6 +112,7 @@ class MainScaffold extends StatelessWidget {
       body: navigationShell,
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: navigationShell.currentIndex,
+        type: BottomNavigationBarType.fixed,
         onTap: (index) {
           navigationShell.goBranch(
             index,
@@ -135,6 +123,10 @@ class MainScaffold extends StatelessWidget {
           BottomNavigationBarItem(
             icon: Icon(Icons.movie),
             label: 'Swipe',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.auto_awesome),
+            label: 'For You',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.favorite),
